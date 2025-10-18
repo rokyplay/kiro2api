@@ -49,7 +49,7 @@ func NewTokenManager(configs []AuthConfig) *TokenManager {
 	// 生成配置顺序
 	configOrder := generateConfigOrder(configs)
 
-	logger.Info("TokenManager初始化（顺序选择策略）",
+	logger.Info("TokenManager初始化（轮询选择策略 Round-Robin）",
 		logger.Int("config_count", len(configs)),
 		logger.Int("config_order_count", len(configOrder)))
 
@@ -132,9 +132,9 @@ func (tm *TokenManager) GetBestTokenWithUsage() (*types.TokenWithUsage, error) {
 	return tokenWithUsage, nil
 }
 
-// selectBestTokenUnlocked 按配置顺序选择下一个可用token
+// selectBestTokenUnlocked 轮询选择下一个可用token（Round-Robin策略）
 // 内部方法：调用者必须持有 tm.mutex
-// 重构说明：从selectBestToken改为Unlocked后缀，明确锁约定
+// 重构说明：从顺序策略改为轮询策略，每次请求自动切换token，实现负载均衡
 func (tm *TokenManager) selectBestTokenUnlocked() *CachedToken {
 	// 调用者已持有 tm.mutex，无需额外加锁
 
@@ -142,7 +142,7 @@ func (tm *TokenManager) selectBestTokenUnlocked() *CachedToken {
 	if len(tm.configOrder) == 0 {
 		for key, cached := range tm.cache.tokens {
 			if time.Since(cached.CachedAt) <= tm.cache.ttl && cached.IsUsable() {
-				logger.Debug("顺序策略选择token（无顺序配置）",
+				logger.Debug("轮询策略选择token（无顺序配置）",
 					logger.String("selected_key", key),
 					logger.Float64("available_count", cached.Available))
 				return cached
@@ -166,10 +166,14 @@ func (tm *TokenManager) selectBestTokenUnlocked() *CachedToken {
 
 			// 检查token是否可用
 			if cached.IsUsable() {
-				logger.Debug("顺序策略选择token",
+				logger.Debug("轮询策略选择token",
 					logger.String("selected_key", currentKey),
 					logger.Int("index", tm.currentIndex),
 					logger.Float64("available_count", cached.Available))
+
+				// 【关键改动】每次请求后自动切换到下一个token，实现真正的轮询
+				tm.currentIndex = (tm.currentIndex + 1) % len(tm.configOrder)
+
 				return cached
 			}
 		}
